@@ -67,7 +67,7 @@ struct ContentView: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Picker("Time Range", selection: rangeBinding) {
-                    Text("15m").tag(900.0); Text("1h").tag(3600.0); Text("6h").tag(21600.0); Text("24h").tag(86400.0); Text("Custom…").tag(-1.0)
+                    Text("15m").tag(900.0); Text("1h").tag(3600.0); Text("3h").tag(10800.0); Text("6h").tag(21600.0); Text("24h").tag(86400.0); Text("Custom…").tag(-1.0)
                 }.fixedSize().help("Choose the time range for all queries")
                 Button { model.refreshAll() } label: { Label("Refresh All", systemImage: "arrow.clockwise") }.help("Refresh all queries (⌘R)")
                 Picker("Auto-refresh", selection: $model.collection.refreshSeconds) {
@@ -165,7 +165,7 @@ struct SetupView: View {
                 Button("Copy") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString("brew install gcx\ngcx login CONTEXT_NAME", forType: .string) }
             }.padding(12).background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
             Text(model.setupStatus).textSelection(.enabled)
-            if !model.datasources.isEmpty { ForEach(model.datasources) { source in Text("\(source.name) · \(source.type)").font(.callout).foregroundStyle(.secondary) } }
+            if !model.datasources.isEmpty { DatasourceList(datasources: model.datasources) }
             HStack {
                 Button("Retry / Test Connection") { Task { await model.testConnection() } }.disabled(model.setupBusy)
                 if model.setupBusy { ProgressView().controlSize(.small) }
@@ -173,6 +173,25 @@ struct SetupView: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }.padding(26).frame(width: 600).fixedSize(horizontal: false, vertical: true)
+    }
+}
+struct DatasourceList: View {
+    let datasources: [Datasource]
+    @State private var search = ""
+    private var matches: [Datasource] {
+        let term = search.trimmingCharacters(in: .whitespaces)
+        guard !term.isEmpty else { return datasources }
+        return datasources.filter { [$0.name, $0.type, $0.uid].contains { $0.localizedCaseInsensitiveContains(term) } }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            TextField("Search data sources", text: $search).textFieldStyle(.roundedBorder)
+            List(matches) { source in
+                Text("\(source.name) · \(source.type)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled).help(source.uid)
+            }
+            .listStyle(.bordered).frame(height: 180)
+            .overlay { if matches.isEmpty { Text("No matching data sources").font(.callout).foregroundStyle(.secondary) } }
+        }
     }
 }
 struct QueryEditor: View {

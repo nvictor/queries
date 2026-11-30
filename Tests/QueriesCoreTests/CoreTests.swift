@@ -44,6 +44,20 @@ final class CoreTests: XCTestCase {
         let single = #"{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1,"5"]}]}}"#
         XCTAssertEqual(try ResultNormalizer.decode(Data(single.utf8), kind: .metrics, window: window).series[0].validSamples.count, 1)
     }
+    func testSeriesLegend() {
+        let a = TimeSeries(labels: ["job": "api", "pod": "a"], samples: [])
+        let b = TimeSeries(labels: ["job": "api", "pod": "b"], samples: [])
+        let legend = SeriesLegend([a, b])
+        XCTAssertEqual(legend.common, "job=api")
+        XCTAssertEqual([a, b].map(legend.name), ["pod=a", "pod=b"])
+        let single = SeriesLegend([a])
+        XCTAssertEqual(single.common, ""); XCTAssertEqual(single.name(for: a), "job=api, pod=a")
+        let bare = TimeSeries(labels: ["job": "api"], samples: [])
+        XCTAssertEqual(SeriesLegend([bare, a]).name(for: bare), "job=api")
+        let unlabeled = TimeSeries(labels: [:], samples: [])
+        XCTAssertEqual(SeriesLegend([unlabeled]).name(for: unlabeled), "Value")
+        XCTAssertEqual(SeriesLegend([]).common, "")
+    }
     func testMalformedAndEmpty() throws {
         for json in ["bad", #"{"status":"error"}"#, #"{"status":"success","data":{"resultType":"matrix","result":[{"metric":{},"values":[[0,"garbage"]]}]}}"#] {
             XCTAssertThrowsError(try ResultNormalizer.decode(Data(json.utf8), kind: .metrics, window: window))

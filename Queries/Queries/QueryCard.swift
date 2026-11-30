@@ -4,7 +4,7 @@ import AppKit
 
 struct ResultHeights {
     var viewport: CGFloat = 800
-    var chart: CGFloat { min(max(viewport * 0.4, 220), 460) }
+    var chart: CGFloat { min(max(viewport * 0.4, 200), 420) }
     var empty: CGFloat { min(max(viewport * 0.25, 140), 200) }
 }
 private struct ResultHeightsKey: EnvironmentKey { static let defaultValue = ResultHeights() }
@@ -102,7 +102,7 @@ struct QueryCard: View {
                 if let result = state.result {
                     if result.isEmpty { ContentUnavailableView("No results", systemImage: "tray", description: Text("The query returned no valid samples in this time range.")).frame(maxWidth: .infinity).frame(height: heights.empty) }
                     else if query.kind == .logs { LogResults(entries: result.logs) }
-                    else { MetricChart(series: result.series, window: window, step: result.window.step, unit: query.unit).frame(height: heights.chart) }
+                    else { MetricChart(series: result.series, window: window, step: result.window.step, unit: query.unit, height: heights.chart) }
                     ForEach(result.warnings, id: \.self) { Text($0).font(.callout).foregroundStyle(.orange) }
                     if query.kind == .logs { Text("Limit: 1,000 entries\(result.possiblyTruncated ? " · Limit reached. More entries may exist." : "")").font(.callout).foregroundStyle(result.possiblyTruncated ? .orange : .secondary) }
                 } else {
@@ -123,13 +123,20 @@ struct MetricChart: View {
     let window: QueryWindow
     let step: Int
     let unit: String
-    @State private var selectedDate: Date?
+    let height: CGFloat
+    @State private var hoveredDate: Date?
+    @State private var pinnedDate: Date?
+    @State private var cursorOnLeft = true
+    @State private var showingAllSeries = false
+    private static let legendLimit = 12
+    private var selectedDate: Date? { pinnedDate ?? hoveredDate }
     private func color(_ id: String) -> Color {
         let hash = id.utf8.reduce(UInt64(5381)) { ($0 &* 33) &+ UInt64($1) }
         let palette: [Color] = [.blue, .orange, .green, .purple, .pink, .teal, .yellow, .indigo, .red, .mint]
         return palette[Int(hash % UInt64(palette.count))]
     }
     var body: some View {
+        let legend = SeriesLegend(series)
         VStack(alignment: .leading, spacing: 8) {
             Chart {
                 ForEach(series) { line in
@@ -141,44 +148,131 @@ struct MetricChart: View {
                 }
                 if let selectedDate { RuleMark(x: .value("Selected", selectedDate)).foregroundStyle(.secondary.opacity(0.5)).lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3])) }
             }
+            .frame(height: height)
             .chartXScale(domain: window.start...max(window.end, window.start.addingTimeInterval(1)))
             .chartYAxisLabel(unit)
             .chartYAxis { AxisMarks { _ in AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3])).foregroundStyle(.quaternary); AxisValueLabel().font(.callout).foregroundStyle(.secondary) } }
             .chartXAxis { AxisMarks { _ in AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5)).foregroundStyle(.quaternary.opacity(0.5)); AxisValueLabel(format: .dateTime.hour().minute()).font(.callout).foregroundStyle(.secondary) } }
             .chartOverlay { proxy in
                 GeometryReader { geometry in
-                    Rectangle().fill(.clear).contentShape(Rectangle()).onContinuousHover { phase in
-                        switch phase {
-                        case .active(let location):
-                            if let frame = proxy.plotFrame { selectedDate = proxy.value(atX: location.x - geometry[frame].origin.x) }
-                        case .ended: selectedDate = nil
+                    let date = { (location: CGPoint) -> Date? in
+                        guard let frame = proxy.plotFrame else { return nil }
+                        return proxy.value(atX: location.x - geometry[frame].origin.x)
+                    }
+                    ZStack(alignment: cursorOnLeft ? .topTrailing : .topLeading) {
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .onContinuousHover { phase in
+                                switch phase {
+                                case .active(let location):
+                                    hoveredDate = date(location)
+                                    if pinnedDate == nil { cursorOnLeft = location.x < geometry.size.width / 2 }
+                                case .ended: hoveredDate = nil
+                                }
+                            }
+                            .onTapGesture { location in
+                                cursorOnLeft = location.x < geometry.size.width / 2
+                                pinnedDate = pinnedDate == nil ? date(location) : nil
+                            }
+                        if let selectedDate {
+                            SampleFlyover(rows: rows(at: selectedDate, legend: legend), unit: unit, pinned: pinnedDate != nil, close: { pinnedDate = nil })
+                                .frame(width: min(440, geometry.size.width * 0.48))
+                                .frame(maxHeight: geometry.size.height, alignment: .top)
+                                .allowsHitTesting(pinnedDate != nil)
                         }
                     }
                 }
             }
-            ScrollView(.horizontal) {
-                HStack(spacing: 14) {
-                    ForEach(series) { line in
-                        HStack(spacing: 5) {
-                            Circle().fill(color(line.id)).frame(width: 8, height: 8)
-                            Text(line.label.isEmpty ? "Value" : line.label).lineLimit(1)
-                        }.help(line.label)
-                    }
-                }.font(.callout).foregroundStyle(.secondary)
+            if !legend.common.isEmpty {
+                Text("All series: \(legend.common)").font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    .lineLimit(showingAllSeries ? nil : 2).help(legend.common)
             }
-            if let selectedDate {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 18) {
-                        ForEach(series) { line in
-                            if let sample = line.validSamples.min(by: { abs($0.timestamp.timeIntervalSince(selectedDate)) < abs($1.timestamp.timeIntervalSince(selectedDate)) }) {
-                                Text("\(line.label.isEmpty ? "Value" : line.label): \(sample.value!.formatted()) \(unit) at \(sample.timestamp.formatted(date: .omitted, time: .standard))\(line.isBridged(at: selectedDate, step: step) ? " · Cursor is over a bridged missing interval" : "")")
-                            }
-                        }
-                    }.font(.callout).textSelection(.enabled)
-                }.frame(minHeight: 22)
-            } else { Text("Smoothed curve · Missing intervals connected · Hover for recorded samples").font(.callout).foregroundStyle(.secondary).frame(minHeight: 22) }
+            FlowLayout(spacing: 14, lineSpacing: 4) {
+                ForEach(showingAllSeries ? series : Array(series.prefix(Self.legendLimit))) { line in
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Circle().fill(color(line.id)).frame(width: 8, height: 8)
+                        Text(legend.name(for: line)).fixedSize(horizontal: false, vertical: true)
+                    }.help(line.label)
+                }
+            }.font(.callout).foregroundStyle(.secondary)
+            if series.count > Self.legendLimit {
+                Button(showingAllSeries ? "Show fewer series" : "Show all \(series.count) series") { showingAllSeries.toggle() }.buttonStyle(.link).font(.callout)
+            }
+            Text("Smoothed curve · Missing intervals connected · Hover for recorded samples, click to pin them").font(.callout).foregroundStyle(.tertiary)
         }
+        .onChange(of: window) { if let pinnedDate, pinnedDate < window.start || pinnedDate > window.end { self.pinnedDate = nil } }
         .accessibilityLabel("Smoothed time series chart. Missing samples are connected. \(series.count) series.")
+    }
+    private func rows(at date: Date, legend: SeriesLegend) -> [SampleFlyover.Row] {
+        series.compactMap { line in
+            guard let sample = line.validSamples.min(by: { abs($0.timestamp.timeIntervalSince(date)) < abs($1.timestamp.timeIntervalSince(date)) }), let value = sample.value else { return nil }
+            return SampleFlyover.Row(id: line.id, name: legend.name(for: line), color: color(line.id), value: value, timestamp: sample.timestamp, bridged: line.isBridged(at: date, step: step))
+        }.sorted { $0.value > $1.value }
+    }
+}
+struct SampleFlyover: View {
+    struct Row: Identifiable { let id: String; let name: String; let color: Color; let value: Double; let timestamp: Date; let bridged: Bool }
+    let rows: [Row]
+    let unit: String
+    let pinned: Bool
+    let close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Recorded samples").font(.headline)
+                Spacer()
+                if pinned { Button(action: close) { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary).help("Unpin samples").accessibilityLabel("Unpin samples") }
+            }
+            ViewThatFits(in: .vertical) {
+                list
+                ScrollView { list }
+            }
+            if !pinned { Text("Click to pin, scroll, and copy").font(.caption).foregroundStyle(.secondary) }
+        }
+        .padding(12)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
+        .shadow(radius: 8, y: 2)
+    }
+    private var list: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(rows) { row in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Circle().fill(row.color).frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.name).foregroundStyle(.secondary)
+                        Text("\(Text("\(row.value.formatted()) \(unit)").fontWeight(.semibold)) at \(row.timestamp.formatted(date: .omitted, time: .standard))").monospacedDigit()
+                        if row.bridged { Text("Cursor is over a bridged missing interval").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.font(.callout).textSelection(.enabled)
+    }
+}
+/// Places items left to right and wraps to a new line when the width runs out.
+struct FlowLayout: Layout {
+    var spacing: CGFloat
+    var lineSpacing: CGFloat
+    private func arrange(width: CGFloat, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0, y: CGFloat = 0, lineHeight: CGFloat = 0, widest: CGFloat = 0
+        for subview in subviews {
+            var size = subview.sizeThatFits(.unspecified)
+            if size.width > width { size = subview.sizeThatFits(ProposedViewSize(width: width, height: nil)) }
+            if x > 0 && x + size.width > width { x = 0; y += lineHeight + lineSpacing; lineHeight = 0 }
+            frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
+            widest = max(widest, x + size.width); lineHeight = max(lineHeight, size.height); x += size.width + spacing
+        }
+        return (frames, CGSize(width: widest, height: y + lineHeight))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(width: proposal.width ?? .infinity, subviews: subviews).size
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (subview, frame) in zip(subviews, arrange(width: bounds.width, subviews: subviews).frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY), proposal: ProposedViewSize(frame.size))
+        }
     }
 }
 struct LogResults: View {

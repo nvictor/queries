@@ -76,6 +76,22 @@ public struct TimeSeries: Identifiable, Equatable, Sendable {
         return sample.timestamp.timeIntervalSince(previous.timestamp) > Double(step) * 1.5 || samples.contains { $0.timestamp > previous.timestamp && $0.timestamp < sample.timestamp && $0.value == nil }
     }
 }
+/// Splits series labels into the pairs every series shares and what tells each series apart.
+public struct SeriesLegend: Equatable, Sendable {
+    public let common: String
+    private let names: [String:String]
+    public init(_ series: [TimeSeries]) {
+        var shared = series.count > 1 ? series[0].labels : [:]
+        for line in series.dropFirst() { shared = shared.filter { line.labels[$0.key] == $0.value } }
+        common = TimeSeries(labels: shared, samples: []).label
+        names = Dictionary(series.map { line in
+            let distinct = TimeSeries(labels: line.labels.filter { shared[$0.key] == nil }, samples: []).label
+            let name = distinct.isEmpty ? line.label : distinct
+            return (line.id, name.isEmpty ? "Value" : name)
+        }, uniquingKeysWith: { first, _ in first })
+    }
+    public func name(for series: TimeSeries) -> String { names[series.id] ?? series.label }
+}
 public struct LogEntry: Identifiable, Equatable, Sendable {
     public let id: String
     public let sourceTimestamp: String
