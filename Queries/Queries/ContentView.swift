@@ -67,7 +67,7 @@ struct ContentView: View {
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Picker("Time Range", selection: rangeBinding) {
-                    Text("15m").tag(900.0); Text("1h").tag(3600.0); Text("3h").tag(10800.0); Text("6h").tag(21600.0); Text("24h").tag(86400.0); Text("Custom…").tag(-1.0)
+                    Text("15m").tag(900.0); Text("30m").tag(1800.0); Text("1h").tag(3600.0); Text("3h").tag(10800.0); Text("6h").tag(21600.0); Text("24h").tag(86400.0); Text("Custom…").tag(-1.0)
                 }.fixedSize().help("Choose the time range for all queries")
                 Button { model.refreshAll() } label: { Label("Refresh All", systemImage: "arrow.clockwise") }.help("Refresh all queries (⌘R)")
                 Picker("Auto-refresh", selection: $model.collection.refreshSeconds) {
